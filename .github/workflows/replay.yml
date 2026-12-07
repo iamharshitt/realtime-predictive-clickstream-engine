@@ -1,0 +1,27 @@
+name: Clickstream replay
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run seeded replay against Kafka and PostgreSQL
+        run: bash demo.sh
+      - name: Publish measurements
+        if: always()
+        run: |
+          if [[ -f demo-report.md ]]; then cat demo-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: clickstream-replay-report
+          path: demo-report.md

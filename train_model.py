@@ -1,33 +1,64 @@
-import pickle
-import numpy as np
-from sklearn.ensemble import RandomForestClassifier
+"""Evaluate a future-purchase model on held-out synthetic sessions."""
+import json
+from random import Random
+from statistics import mean
 
-# --- SIMULATE HISTORICAL TRAINING DATA ---
-# Let's create dummy historical data for training:
-# Features: [Action_Encoded, Device_Encoded, Price]
-# Action mapping: 0=view, 1=add_to_cart, 2=purchase
-# Device mapping: 0=Desktop, 1=Mobile, 2=Tablet
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import brier_score_loss, roc_auc_score
 
-X_train = np.array([
-    [0, 0, 100.0],  # View, Desktop, cheap item -> Low interest (0)
-    [1, 1, 1200.0], # Add to cart, Mobile, expensive item -> High intent/Risk (1)
-    [2, 0, 850.0],  # Purchase, Desktop, expensive -> Completed (2)
-    [0, 2, 50.0],   # View, Tablet, cheap -> Low interest (0)
-    [1, 1, 950.0],  # Add to cart, Mobile, expensive -> High intent/Risk (1)
-    [0, 0, 1400.0], # View, Desktop, expensive -> Mid interest (0)
-    [1, 0, 1100.0], # Add to cart, Desktop, expensive -> High intent/Risk (1)
-    [2, 1, 150.0]   # Purchase, Mobile, cheap -> Completed (2)
-])
+from clickstream import DEVICES, synthetic_session
 
-# Labels: 0 = Low Risk, 1 = High Conversion Intent / System Exposure, 2 = Completed Transaction
-y_train = np.array([0, 1, 2, 0, 1, 0, 1, 2])
+MODEL_VERSION = "synthetic-prefix-v1"
 
-print("🤖 Training the production Machine Learning model...")
-model = RandomForestClassifier(n_estimators=10, random_state=42)
-model.fit(X_train, y_train)
 
-# Save the trained model to a file using pickle (Serialization)
-with open("ml_model.pkl", "wb") as f:
-    pickle.dump(model, f)
+def features(prefix):
+    return [prefix.views, int(prefix.in_cart), *(int(prefix.device == name) for name in DEVICES),
+            int(prefix.price > 800)]
 
-print("💾 Model successfully trained and saved as 'ml_model.pkl'!")
+
+def sessions(seed, count):
+    rng = Random(seed)
+    return [(prefix, int(purchase)) for _, prefix, purchase in (synthetic_session(rng) for _ in range(count))]
+
+
+def train(training):
+    model = LogisticRegression(random_state=0)
+    model.fit([features(prefix) for prefix, _ in training], [label for _, label in training])
+    return model
+
+
+def training_sessions():
+    return sessions(seed=42, count=2500)
+
+
+def evaluate():
+    training = training_sessions()
+    held_out = sessions(seed=73, count=1000)
+    model = train(training)
+    labels = [label for _, label in held_out]
+    prior = mean(label for _, label in training)
+    cart_rates = {
+        state: mean(label for prefix, label in training if prefix.in_cart == state)
+        for state in (False, True)
+    }
+    predictions = {
+        "training base rate": [prior] * len(labels),
+        "cart-only baseline": [cart_rates[prefix.in_cart] for prefix, _ in held_out],
+        "logistic regression": model.predict_proba([features(prefix) for prefix, _ in held_out])[:, 1],
+    }
+    return {
+        "training_sessions": len(training),
+        "held_out_sessions": len(held_out),
+        "held_out_purchase_rate": mean(labels),
+        "metrics": {
+            name: {
+                "roc_auc": round(roc_auc_score(labels, scores), 4),
+                "brier_score": round(brier_score_loss(labels, scores), 4),
+            }
+            for name, scores in predictions.items()
+        },
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(evaluate(), indent=2))

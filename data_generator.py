@@ -1,51 +1,56 @@
-import time
-import random
+"""Send a bounded, seeded batch. Reuse the batch name and seed to replay its IDs."""
+import argparse
+from datetime import datetime, timezone
 import json
-from datetime import datetime
-from faker import Faker
+from random import Random
+from uuid import NAMESPACE_URL, uuid5
+
 from kafka import KafkaProducer
 
-fake = Faker()
+from clickstream import BROKER, TOPIC, Event, synthetic_session
 
-PRODUCTS = {
-    "Laptop": (800, 1500),
-    "Smartphone": (400, 1000),
-    "Headphones": (50, 250),
-    "Smart Watch": (150, 400),
-    "Keyboard": (30, 120)
-}
-ACTIONS = ["view", "add_to_cart", "purchase"]
 
-producer = KafkaProducer(
-    bootstrap_servers=['localhost:9092'],
-    value_serializer=lambda v: json.dumps(v).encode('utf-8')
-)
-TOPIC_NAME = 'ecommerce-events'
+def generate_events(batch, seed, count):
+    rng = Random(seed)
+    for index in range(count):
+        product, prefix, purchase = synthetic_session(rng)
+        session = uuid5(NAMESPACE_URL, f"clickstream/{batch}/{index}")
+        actions = ["add_to_cart" if prefix.in_cart else "view"]
+        if purchase:
+            actions.append("purchase")
+        for action in actions:
+            yield Event(
+                event_id=uuid5(session, action),
+                batch=batch,
+                session_id=session,
+                emitted_at=datetime.now(timezone.utc),
+                action=action,
+                product=product,
+                prefix=prefix,
+            )
 
-def generate_clickstream_event():
-    product_name = random.choice(list(PRODUCTS.keys()))
-    price_range = PRODUCTS[product_name]
-    price = round(random.uniform(price_range[0], price_range[1]), 2)
-    
-    return {
-        "user_id": f"user_{random.randint(10000, 99999)}",
-        "ip_address": fake.ipv4(),
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "product": product_name,
-        "price": price,
-        "action": random.choice(ACTIONS),
-        "device": random.choice(["Mobile", "Desktop", "Tablet"])
-    }
+
+def send(events):
+    producer = KafkaProducer(bootstrap_servers=BROKER, acks="all", max_block_ms=20_000)
+    with_proof = []
+    try:
+        for event in events:
+            future = producer.send(
+                TOPIC, key=event.session_id.bytes, value=event.model_dump_json().encode(),
+            )
+            with_proof.append((event, future))
+        return [(event, future.get(timeout=20)) for event, future in with_proof]
+    finally:
+        producer.close(timeout=10)
+
 
 if __name__ == "__main__":
-    print(f"🚀 Pushing live data into Kafka topic '{TOPIC_NAME}'... Press Ctrl+C to stop.")
-    try:
-        while True:
-            live_event = generate_clickstream_event()
-            producer.send(TOPIC_NAME, value=live_event)
-            print(f"📦 Sent to Kafka: {live_event['user_id']} - {live_event['action']} - {live_event['product']}")
-            time.sleep(random.uniform(0.2, 1.0))
-    except KeyboardInterrupt:
-        print("\n🛑 Generator stopped.")
-    finally:
-        producer.close()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch", default="demo")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--sessions", type=int, default=100)
+    args = parser.parse_args()
+    if not 1 <= args.sessions <= 10_000:
+        parser.error("--sessions must be between 1 and 10000")
+    results = send(generate_events(args.batch, args.seed, args.sessions))
+    print(json.dumps({"batch": args.batch, "produced": len(results)}))

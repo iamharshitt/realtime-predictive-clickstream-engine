@@ -3,3 +3,5 @@ ml_model.pkl
 __pycache__/
 .streamlit/
 .env
+
+demo-report.md
