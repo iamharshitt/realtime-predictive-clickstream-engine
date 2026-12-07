@@ -59,6 +59,15 @@ services:
     <<: *app
     command: ["python", "stream_processor.py"]
     restart: on-failure:5
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, psycopg2; psycopg2.connect(os.environ['DATABASE_URL'], connect_timeout=2).cursor().execute('SELECT 1 FROM clickstream_events LIMIT 0')"
+      interval: 3s
+      timeout: 4s
+      retries: 20
     depends_on:
       kafka:
         condition: service_healthy

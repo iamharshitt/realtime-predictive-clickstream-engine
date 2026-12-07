@@ -33,6 +33,7 @@ check() {
   check outage --sessions 12 --state unavailable
   "${compose[@]}" up -d --no-build --wait --wait-timeout 90 inference >&2
   check recovery --sessions 12
+  "${compose[@]}" run --rm -T --no-deps dashboard python verify_dashboard.py >&2
   printf '\nReplay waited for the consumer group offsets and verified that every original row was unchanged.\n'
   printf 'Purchase outcomes are stored without scoring. Inference outages store a null score.\n'
   printf 'Latency spans seeded event creation to database insertion and includes queuing.\n\n'

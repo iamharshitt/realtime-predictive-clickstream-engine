@@ -23,7 +23,7 @@ class Prefix(BaseModel):
     views: int = Field(ge=1, le=30)
     in_cart: bool
     device: Literal["Desktop", "Mobile", "Tablet"]
-    price: float = Field(ge=0, allow_inf_nan=False)
+    price: float = Field(ge=0, le=9_999_999_999.99, allow_inf_nan=False)
 
 
 class Event(BaseModel):
